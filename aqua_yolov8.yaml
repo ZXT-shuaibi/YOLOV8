@@ -1,0 +1,58 @@
+# AquaYOLO: Underwater object detection with DSAM neck
+# DSAM (Dynamic Selection Aggregation Module) replaces concat + upsample in YOLOv8 neck.
+# DSAM = FAU (Feature Alignment Unit) + CAFS (Context-Aware Feature Selection).
+# Paper reference: multi-scale feature fusion for underwater object detection.
+
+nc: 10
+scales:
+  n: [0.33, 0.25, 1024]  # [depth, width, max_channels]
+  s: [0.33, 0.50, 1024]
+  m: [0.67, 0.75, 768]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.25, 512]
+
+# Backbone: ResNet-style blocks + C2f + SPPF
+# Outputs features at 3 scales: P3/8 (layer 5), P4/16 (layer 7), P5/32 (layer 9)
+backbone:
+  # Stage P1/2
+  - [-1, 1, Conv, [64, 3, 2]]          # 0
+  - [-1, 1, ResidualBlock, [64]]       # 1
+
+  # Stage P2/4
+  - [-1, 1, Conv, [128, 3, 2]]         # 2
+  - [-1, 3, C2f, [128, True]]          # 3
+
+  # Stage P3/8
+  - [-1, 1, Conv, [256, 3, 2]]         # 4
+  - [-1, 6, C2f, [256, True]]          # 5  -- P3/8 feature
+
+  # Stage P4/16
+  - [-1, 1, Conv, [512, 3, 2]]         # 6
+  - [-1, 6, C2f, [512, True]]          # 7  -- P4/16 feature
+
+  # Stage P5/32
+  - [-1, 1, Conv, [1024, 3, 2]]        # 8
+  - [-1, 1, SPPF, [1024, 5]]           # 9  -- P5/32 feature
+
+# Neck: DSAM replaces concat + upsample for multi-scale feature fusion
+neck:
+  # -- Top-down pathway (upsample + fuse) --
+  - [-1, 1, Conv, [512, 1, 1]]         # 10  reduce P5 channels
+  - [[-1, 7], 1, DSAM, [512, 2]]       # 11  upsample(L10) + fuse with P4 (L7)
+  - [-1, 1, ResidualBlock, [512]]      # 12
+
+  - [-1, 1, Conv, [256, 1, 1]]         # 13  reduce channels
+  - [[-1, 5], 1, DSAM, [256, 2]]       # 14  upsample(L13) + fuse with P3 (L5)
+  - [-1, 1, ResidualBlock, [256]]      # 15  -- P3/8-small output
+
+  # -- Bottom-up pathway (downsample + fuse) --
+  - [-1, 1, Conv, [256, 3, 2]]         # 16  downsample P3/8 -> P4/16
+  - [[-1, 12], 1, DSAM, [512, 1]]      # 17  fuse(L16) with P4 (L12), no upsample
+  - [-1, 1, ResidualBlock, [512]]      # 18  -- P4/16-medium output
+
+  - [-1, 1, Conv, [512, 3, 2]]         # 19  downsample P4/16 -> P5/32
+  - [[-1, 9], 1, DSAM, [1024, 1]]      # 20  fuse(L19) with P5 (L9), no upsample
+  - [-1, 1, ResidualBlock, [1024]]     # 21  -- P5/32-large output
+
+head:
+  - [[15, 18, 21], 1, Detect, [nc]]    # 22  Detect(P3, P4, P5)
